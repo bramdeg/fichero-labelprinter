@@ -1,49 +1,89 @@
 <!doctype html>
 <html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fichero labelprinter</title>
-<style>body{font:16px system-ui;margin:24px auto;padding:0 16px;max-width:540px;color:#18202b}input{font:inherit;padding:12px;width:100%;box-sizing:border-box}button{font:inherit;margin:12px 8px 0 0;padding:12px 18px;border:0;border-radius:8px;background:#184e77;color:white}button:disabled{opacity:.5}canvas{display:block;width:240px;max-width:100%;height:auto;image-rendering:pixelated;border:1px solid #aaa;margin:20px 0}#status{min-height:2em}</style></head><body>
+<meta name="referrer" content="no-referrer">
+<style>body{font:16px system-ui;margin:24px auto;padding:0 16px;max-width:540px;color:#18202b}input,textarea{font:inherit;padding:12px;width:100%;box-sizing:border-box}button{font:inherit;margin:12px 8px 0 0;padding:12px 18px;border:0;border-radius:8px;background:#184e77;color:white}button:disabled{opacity:.5}canvas{display:block;width:240px;max-width:100%;height:auto;image-rendering:pixelated;border:1px solid #aaa;margin:20px 0}label{display:block;font-weight:600;margin:12px 0 5px}textarea{resize:vertical;min-height:54px}#qrHint{display:block;margin:6px 0;color:#505d68}#qrHint.error{color:#a72924}#status{min-height:2em}#flip{width:auto}label.flip{font-weight:400;font-size:14px}canvas{border-radius:8px}</style></head><body>
 <h1>Fichero labelprinter</h1><p>Label rechtstreeks vanuit ChatGPT afdrukken via Bluetooth.</p>
-<label for="label">Labeltekst</label><input id="label" maxlength="80">
+<label for="label">Labeltekst</label><textarea id="label" maxlength="80" rows="2" placeholder="Optionele tekst"></textarea>
+<label for="qr">QR-code (optioneel)</label><input id="qr" maxlength="240" autocomplete="off" placeholder="Link of tekst voor de QR-code">
+<small id="qrHint" role="status">Laat leeg voor een gewoon tekstlabel.</small>
+<label class="flip"><input type="checkbox" id="flip"> Afdruk 180° draaien</label>
 <canvas id="preview" width="240" height="96"></canvas>
 <button id="connect">Verbind printer</button><button id="print" disabled>Print label</button>
-<p id="status" role="status"></p><small>Voor FICHERO_5836 / D11s. Open in Chrome op Android. De eerste Bluetooth-verbinding vraagt toestemming. Testversie 2 · 30 mm label, 12 mm bedrukbaar.</small>
+<p id="status" role="status"></p><small>Voor FICHERO_5836 / D11s. Open in Chrome op Android. De eerste Bluetooth-verbinding vraagt toestemming. Versie 3 · 30 mm label, 12 mm bedrukbaar. QR-codes worden lokaal gegenereerd.</small>
+<script src="qrcode.js"></script>
 <script>
 const input=document.querySelector('#label'),canvas=document.querySelector('#preview'),ctx=canvas.getContext('2d'),status=document.querySelector('#status'),print=document.querySelector('#print'),connect=document.querySelector('#connect');
-input.value=new URLSearchParams(location.search).get('text')||'UITVULPLAATJES';
-let device,writeChar;
+const qrInput=document.querySelector('#qr'),qrHint=document.querySelector('#qrHint'),flip=document.querySelector('#flip');
+const params=new URLSearchParams(location.search);
+qrInput.value=(params.get('qr')||'').slice(0,240);
+input.value=(params.get('text')??(qrInput.value?'':'UITVULPLAATJES')).slice(0,80);
+let device,writeChar,valid=false,busy=false;
+function refresh(){print.disabled=busy||!writeChar||!valid;connect.disabled=busy;}
+function makeQR(value){
+ if(typeof qrcode!=='function')throw Error('QR-generator niet geladen. Vernieuw de pagina.');
+ qrcode.stringToBytes=qrcode.stringToBytesFuncs['UTF-8'];
+ if(new TextEncoder().encode(value).length>84)throw Error('QR-inhoud is te lang voor dit kleine label. Gebruik een kortere link of tekst (maximaal 84 bytes).');
+ const code=qrcode(0,'M');code.addData(value,'Byte');code.make();
+ const count=code.getModuleCount(),scale=Math.floor(92/(count+8));
+ if(scale<2)throw Error('QR-code wordt te klein om betrouwbaar te printen. Gebruik een kortere inhoud.');
+ return {code,count,scale,side:(count+8)*scale};
+}
 function message(s){status.textContent=s}
 function render(){
 ctx.fillStyle='white';ctx.fillRect(0,0,240,96);ctx.fillStyle='black';ctx.textAlign='center';ctx.textBaseline='middle';
-const paragraphs=input.value.trim().split(/\n/);let lines=[],font=8;
-for(let size=54;size>=8;size--){
- ctx.font='bold '+size+'px sans-serif';
- const rows=[];
- for(const paragraph of paragraphs){
-  let line='';
-  for(const word of paragraph.split(/\s+/)){
-   const trial=line?line+' '+word:word;
-   if(line&&ctx.measureText(trial).width>224){rows.push(line);line=word}else line=trial;
-  }
-  rows.push(line);
+valid=false;
+const value=qrInput.value.trim(), label=input.value.trim();
+let qr=null;
+qrHint.className='';
+try{
+ if(value)qr=makeQR(value);
+ qrHint.textContent=qr?'QR-code klaar · '+qr.scale+' printpixels per blokje.':'Laat leeg voor een gewoon tekstlabel.';
+}catch(e){qrHint.textContent=e.message;qrHint.className='error';refresh();return false;}
+let left=8,right=232;
+if(qr){
+ const {code,count,scale,side}=qr;
+ const x=label?236-side:Math.floor((240-side)/2),y=Math.floor((96-side)/2);
+ for(let row=0;row<count;row++)for(let col=0;col<count;col++){
+  if(code.isDark(row,col))ctx.fillRect(x+(col+4)*scale,y+(row+4)*scale,scale,scale);
  }
- lines=rows;font=size;
- if(rows.every(l=>ctx.measureText(l).width<=224)&&rows.length*size*1.15<=80)break;
+ if(label)right=x-4;
 }
-ctx.font='bold '+font+'px sans-serif';
-const step=font*1.15,start=48-(lines.length-1)*step/2;
-lines.forEach((l,i)=>ctx.fillText(l,120,start+i*step,224));
+if(label){
+ const width=right-left;
+ const paragraphs=label.split(/\n/);let lines=[],font=8;
+ for(let size=54;size>=8;size--){
+  ctx.font='bold '+size+'px sans-serif';
+  const rows=[];
+  for(const paragraph of paragraphs){
+   let line='';
+   for(const word of paragraph.split(/\s+/)){
+    const trial=line?line+' '+word:word;
+    if(line&&ctx.measureText(trial).width>width){rows.push(line);line=word}else line=trial;
+   }
+   rows.push(line);
+  }
+  lines=rows;font=size;
+  if(rows.every(l=>ctx.measureText(l).width<=width)&&rows.length*size*1.15<=80)break;
+ }
+ ctx.font='bold '+font+'px sans-serif';
+ if(lines.length*font*1.15>80){qrHint.textContent='Tekst past niet op het label. Maak de tekst korter.';qrHint.className='error';refresh();return false;}
+ const step=font*1.15,start=48-(lines.length-1)*step/2;
+ lines.forEach((l,i)=>ctx.fillText(l,(left+right)/2,start+i*step,width));
 }
-input.addEventListener('input',render);render();
+valid=Boolean(label||qr);refresh();return valid;
+}
+input.addEventListener('input',render);qrInput.addEventListener('input',render);render();
 const service='000018f0-0000-1000-8000-00805f9b34fb',characteristic='00002af1-0000-1000-8000-00805f9b34fb';
 connect.onclick=async()=>{
-connect.disabled=true;print.disabled=true;
+busy=true;refresh();
 try{
 if(!navigator.bluetooth)throw Error('Web Bluetooth niet beschikbaar: gebruik Chrome op Android');
 if(device?.gatt?.connected)device.gatt.disconnect();writeChar=null;
 device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'FICHERO_'},{namePrefix:'D11s_'}],optionalServices:[service]});
-device.addEventListener('gattserverdisconnected',()=>{writeChar=null;print.disabled=true;message('Verbinding verbroken')});
+device.addEventListener('gattserverdisconnected',()=>{writeChar=null;refresh();message('Verbinding verbroken')});
 const server=await device.gatt.connect(),svc=await server.getPrimaryService(service);
-writeChar=await svc.getCharacteristic(characteristic);print.disabled=false;message('Verbonden met '+device.name);
-}catch(e){message('Verbinding mislukt: '+e.message)}finally{connect.disabled=false;print.disabled=!writeChar}
+writeChar=await svc.getCharacteristic(characteristic);message('Verbonden met '+device.name);
+}catch(e){message('Verbinding mislukt: '+e.message)}finally{busy=false;refresh()}
 };
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function send(bytes){
@@ -51,23 +91,25 @@ const payload=Uint8Array.from(bytes);
 for(let i=0;i<payload.length;i+=20){
  if(!writeChar)throw Error('Printer niet verbonden');
  const part=payload.slice(i,i+20).buffer;
- if(writeChar.properties.writeWithoutResponse)await writeChar.writeValueWithoutResponse(part);
- else await writeChar.writeValueWithResponse(part);
- await pause(16);
+ if(writeChar.properties.write&&writeChar.writeValueWithResponse)await writeChar.writeValueWithResponse(part);
+ else await writeChar.writeValueWithoutResponse(part);
+ await pause(25);
 }
 }
 document.querySelector('#print').onclick=async()=>{
-print.disabled=true;connect.disabled=true;input.disabled=true;try{
-render();message('Label verzenden...');
+if(busy||!writeChar||!render())return;
+busy=true;refresh();input.disabled=true;qrInput.disabled=true;flip.disabled=true;try{
+message('Label verzenden...');
 // Rotate landscape preview 90 degrees into the D11s 96-dot printhead raster.
 const data=ctx.getImageData(0,0,240,96).data,bitmap=new Uint8Array(12*240);
 for(let y=0;y<96;y++)for(let x=0;x<240;x++){
  const p=(y*240+x)*4;
- if((data[p]+data[p+1]+data[p+2])/3<128)bitmap[(239-x)*12+(y>>3)]|=128>>(y&7);
+ const row=flip.checked?239-x:x, col=flip.checked?y:95-y;
+ if((data[p]+data[p+1]+data[p+2])/3<128)bitmap[row*12+(col>>3)]|=128>>(col&7);
 }
 // Protocol: https://github.com/0xMH/fichero-printer/blob/main/docs/PROTOCOL.md
 await send([0x10,0xff,0x10,0,1]);await pause(100);await send([0x10,0xff,0x84,0]);await pause(100);await send(new Uint8Array(12));await pause(100);await send([0x10,0xff,0xfe,1]);await pause(100);
 await send([0x1d,0x76,0x30,0,12,0,240,0,...bitmap]);await pause(100);await send([0x1d,0x0c]);await pause(100);await send([0x10,0xff,0xfe,0x45]);message('Printopdracht verzonden. Controleer of het label is afgedrukt.');
-}catch(e){message('Printen mislukt: '+e.message)}finally{print.disabled=!writeChar;connect.disabled=false;input.disabled=false}
+}catch(e){message('Printen mislukt: '+e.message)}finally{busy=false;input.disabled=false;qrInput.disabled=false;flip.disabled=false;refresh()}
 };
 </script></body></html>
