@@ -1,5 +1,45 @@
 <!doctype html>
-<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fichero label</title>
-<style>body{font:16px system-ui;margin:24px auto;padding:0 16px;max-width:540px;color:#18202b}input{font:inherit;padding:12px;width:100%;box-sizing:border-box}button,a.action{font:inherit;display:inline-block;margin:14px 8px 0 0;padding:12px 18px;border:0;border-radius:8px;background:#184e77;color:white;text-decoration:none}.label{width:300px;height:140px;border:2px solid #222;display:flex;align-items:center;justify-content:center;margin:22px 0;font-weight:800;font-size:26px;overflow-wrap:anywhere;text-align:center;padding:10px;box-sizing:border-box}small{color:#555}</style></head>
-<body><h1>Fichero label</h1><p>Proeflabel vanuit ChatGPT</p><label for="label">Labeltekst</label><input id="label" maxlength="80"><div class="label" id="preview"></div><button id="copy">Kopieer tekst</button><a class="action" href="https://0xmh.github.io/fichero-printer/" target="_blank" rel="noopener">Open printerwebapp</a><p id="message" role="status"></p><small>Deze eerste versie toont en kopieert het label. Rechtstreeks afdrukken vanuit deze pagina is nog niet geïmplementeerd. Plak de tekst voorlopig in de bestaande printerwebapp.</small>
-<script>const input=document.querySelector('#label'),preview=document.querySelector('#preview'),msg=document.querySelector('#message');input.value=new URLSearchParams(location.search).get('text')||'UITVULPLAATJES';function render(){preview.textContent=input.value}input.addEventListener('input',render);render();document.querySelector('#copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(input.value);msg.textContent='Tekst gekopieerd'}catch{input.select();msg.textContent='Selecteer en kopieer de tekst'}})</script></body></html>
+<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fichero labelprinter</title>
+<style>body{font:16px system-ui;margin:24px auto;padding:0 16px;max-width:540px;color:#18202b}input{font:inherit;padding:12px;width:100%;box-sizing:border-box}button{font:inherit;margin:12px 8px 0 0;padding:12px 18px;border:0;border-radius:8px;background:#184e77;color:white}button:disabled{opacity:.5}canvas{display:block;width:360px;max-width:100%;image-rendering:pixelated;border:1px solid #aaa;margin:20px 0}#status{min-height:2em}</style></head><body>
+<h1>Fichero labelprinter</h1><p>Label rechtstreeks vanuit ChatGPT afdrukken via Bluetooth.</p>
+<label for="label">Labeltekst</label><input id="label" maxlength="80">
+<canvas id="preview" width="96" height="240"></canvas>
+<button id="connect">Verbind printer</button><button id="print" disabled>Print label</button>
+<p id="status" role="status"></p><small>Voor FICHERO_5836 / D11s. Open in Chrome op Android. De eerste Bluetooth-verbinding vraagt toestemming. Testversie: afdrukken nog niet op jouw apparaat bevestigd.</small>
+<script>
+const input=document.querySelector('#label'),canvas=document.querySelector('#preview'),ctx=canvas.getContext('2d'),status=document.querySelector('#status'),print=document.querySelector('#print');
+input.value=new URLSearchParams(location.search).get('text')||'UITVULPLAATJES';
+let device,writeChar;
+function message(s){status.textContent=s}
+function render(){
+ctx.fillStyle='white';ctx.fillRect(0,0,96,240);ctx.fillStyle='black';ctx.textAlign='center';ctx.textBaseline='middle';
+const words=input.value.trim().split(/\s+/),lines=[];let line='';
+for(const word of words){const trial=line?line+' '+word:word;if(ctx.measureText(trial).width>86&&line){lines.push(line);line=word}else line=trial}if(line)lines.push(line);
+let font=20;do{ctx.font='bold '+font+'px sans-serif';font--}while(font>8&&(lines.some(l=>ctx.measureText(l).width>88)||lines.length*(font+5)>220));
+ctx.font='bold '+Math.max(9,font)+'px sans-serif';
+const step=Math.max(14,font+6),start=120-(lines.length-1)*step/2;
+lines.forEach((l,i)=>ctx.fillText(l,48,start+i*step,90));
+}
+input.addEventListener('input',render);render();
+const service='000018f0-0000-1000-8000-00805f9b34fb',characteristic='00002af1-0000-1000-8000-00805f9b34fb';
+document.querySelector('#connect').onclick=async()=>{
+try{
+if(!navigator.bluetooth)throw Error('Web Bluetooth niet beschikbaar: gebruik Chrome op Android');
+device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'FICHERO_'},{namePrefix:'D11s_'}],optionalServices:[service]});
+device.addEventListener('gattserverdisconnected',()=>{writeChar=null;print.disabled=true;message('Verbinding verbroken')});
+const server=await device.gatt.connect(),svc=await server.getPrimaryService(service);
+writeChar=await svc.getCharacteristic(characteristic);print.disabled=false;message('Verbonden met '+device.name);
+}catch(e){message('Verbinding mislukt: '+e.message)}
+};
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function send(bytes){if(!writeChar)throw Error('Printer niet verbonden');for(let i=0;i<bytes.length;i+=20){const part=bytes.slice(i,i+20);if(writeChar.properties.writeWithoutResponse)await writeChar.writeValueWithoutResponse(part);else await writeChar.writeValueWithResponse(part);await pause(12)}}
+document.querySelector('#print').onclick=async()=>{
+print.disabled=true;try{
+render();message('Label verzenden...');
+const data=ctx.getImageData(0,0,96,240).data,bitmap=new Uint8Array(12*240);
+for(let y=0;y<240;y++)for(let x=0;x<96;x++){const p=(y*96+x)*4;if((data[p]+data[p+1]+data[p+2])/3<128)bitmap[y*12+(x>>3)]|=128>>(x&7)}
+await send([0x10,0xff,0x10,0,1]);await send([0x10,0xff,0x84,0]);await send(new Uint8Array(12));await send([0x10,0xff,0xfe,1]);
+await send([0x1d,0x76,0x30,0,12,0,240,0,...bitmap]);await send([0x1d,0x0c]);await send([0x10,0xff,0xfe,0x45]);message('Printopdracht verzonden. Controleer of het label is afgedrukt.');
+}catch(e){message('Printen mislukt: '+e.message)}finally{print.disabled=!writeChar}
+};
+</script></body></html>
